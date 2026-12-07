@@ -164,6 +164,35 @@ BULK.update({
     "ospf_neighbors": (["OSPFNeighbor"], ["neighbor-id"]),
 })
 
+# ---- 1.9.0: the data sets Cisco Customer Success Center (CSC) reads with its SD-WAN pack, so a collection zip can
+# also fill a CSC deployment (an "offline scan"). The assessor's checks do not read them yet (see HANDOFF). ----
+_CRIT_24H = {"query": {"condition": "AND", "rules": [
+    {"value": ["24"], "field": "entry_time", "type": "date", "operator": "last_n_hours"},
+    {"value": ["true"], "field": "active", "type": "boolean", "operator": "equal"},
+    {"value": ["Critical"], "field": "severity", "type": "string", "operator": "in"}]}}
+ENDPOINTS += [
+    ("alarms_critical_24h", "health", "/dataservice/alarms/doccount?query=" + _q(_json.dumps(_CRIT_24H))),
+    ("edge_certificates", "security", "/dataservice/certificate/data/vedge/list"),  # every edge: mode, RSA-4096 readiness
+    ("saas_devices", "adoption", "/dataservice/v1/cloudonramp/saas/devices"),
+    ("ise_credentials", "security", "/dataservice/ise/credentials"),  # passwords redacted like everything else
+    ("notification_rules", "operability", "/dataservice/notifications/rules"),
+    ("partners", "adoption", "/dataservice/partner"),
+    ("interconnect_gateways", "adoption", "/dataservice/multicloud/interconnect/gateways"),
+    ("cloud_gateways", "adoption", "/dataservice/multicloud/cloudgateway"),
+    ("nwpi_tasks", "operability", "/dataservice/stream/device/nwpi/tasks/taskHistory"),
+    ("cert_settings", "security", "/dataservice/settings/configuration/certificate/certificate"),
+    ("m365_telemetry", "adoption", "/dataservice/settings/configuration/microsoftTelemetry"),
+    ("cloud_telemetry", "adoption", "/dataservice/cloudservices/telemetry"),
+    ("policy_lists", "policy", "/dataservice/template/policy/list"),
+    ("custom_apps", "policy", "/dataservice/template/policy/customapp"),
+]
+# Every router's WAN interfaces in one paged bulk read (rows as the Manager keeps them, routers that are down included;
+# the per-device "wan_interfaces" keeps the reachable routers of the sample only). Stored as the list of rows.
+BULK_ALL: dict[str, str] = {"wan_interfaces_all": "ControlWanInterface"}
+
+# The definitions the active centralised policy is built from (its assembly), one GET each: per_id by definition id.
+POLICY_DEFINITION_PATH = "/dataservice/template/policy/definition/{type}/{id}"
+
 # Per device template detail (feature templates it is built from, policy, CLI text) – needed for
 # the device template view (router/block diagrams, duplicates). All device templates are read.
 PER_TEMPLATE: list[tuple[str, str]] = [
@@ -193,7 +222,7 @@ def config_group_jobs(results) -> list[tuple[str, dict[str, str]]]:
 
 
 # Keys collected per id outside ENDPOINTS (config groups); counted by collection_count().
-PER_ID_KEYS = ["config_group_devices", "feature_profiles", "feature_parcels", "dr_info"]
+PER_ID_KEYS = ["config_group_devices", "feature_profiles", "feature_parcels", "dr_info", "policy_definition_objects"]
 
 # Manager disaster recovery detail: small GETs stored together as one data set ("dr_info", per_id by name).
 # On Managers without DR some of them answer with an error; the data set counts as read when any succeeds.
@@ -209,7 +238,7 @@ DR_PATHS: dict[str, str] = {
 
 def collection_count() -> int:
     """Number of distinct data sets the collector reads; a change means a new collector version (see live_ui.CHANGELOG)."""
-    return len(ENDPOINTS) + len(PER_DEVICE) + len(PER_TEMPLATE) + len(PER_ID_KEYS)
+    return len(ENDPOINTS) + len(PER_DEVICE) + len(PER_TEMPLATE) + len(PER_ID_KEYS) + len(BULK_ALL)
 
 
 _PARCEL_OK = re.compile(r"[a-z0-9][a-z0-9/-]{0,60}")
@@ -230,6 +259,26 @@ def parcel_jobs(results) -> dict[str, str]:
                 if sol == "sd-routing":  # SD-Routing features are typed "ntp-sd-routing" but addressed as ".../ntp/{id}"
                     pt = pt.removesuffix("-sd-routing")
                 out[xid] = f"/dataservice/v1/feature-profile/{sol}/{typ}/{pid}/{pt}/{xid}"
+    return out
+
+
+def policy_definition_jobs(results) -> dict[str, str]:
+    """{definition id: GET path} for the definitions of the active centralised policy (UI-built: a CLI policy is text)."""
+    r = next((r for r in results if r.key == "policy_vsmart" and r.ok), None)
+    rows = ((r.data.get("data") if isinstance(r.data, dict) else r.data) or []) if r else []
+    out: dict[str, str] = {}
+    for p in rows:
+        if not isinstance(p, dict) or p.get("isPolicyActivated") is not True:
+            continue
+        d = p.get("policyDefinition")
+        try:
+            d = _json.loads(d) if isinstance(d, str) else d
+        except ValueError:
+            continue
+        for a in (d.get("assembly") or []) if isinstance(d, dict) else []:
+            t, i = str((a or {}).get("type") or "").lower(), str((a or {}).get("definitionId") or "")
+            if i and _ID_OK.fullmatch(i) and ".." not in i and _TYPE_OK.fullmatch(t):
+                out[i] = POLICY_DEFINITION_PATH.format(type=t, id=i)
     return out
 
 
@@ -302,6 +351,7 @@ SERIES_KEYS = ["circuit_series", "tunnel_series", "site_pair_series", "app_serie
 FLOW_IPS = 100  # per router: top destination / source IPs, each with its top applications (keeps each read light)
 PER_ID_KEYS += SERIES_KEYS
 SITE_PAIRS_MAX = 200
+PAIR_SRC, PAIR_DST, PAIR_APPS = 50, 10, 5  # per router: IP-pair flows per application, max 2,500 rows
 APPS_PER_BUCKET = 15
 _HOURLY = {"property": "entry_time", "type": "hour", "interval": 1, "order": "asc"}
 # tunnel volume plus quality (hourly averages of what the routers measure with BFD) – same query, no extra call
@@ -391,7 +441,9 @@ def series_jobs(results) -> list[tuple[str, dict[str, str]]]:
             # 7-day totals for the router: applications per destination / source IP (→ per remote site via its LAN subnets)
             # and per tunnel encapsulation (through a tunnel vs direct Internet breakout)
             for kind, fields in (("dst", [("dest_ip", FLOW_IPS), ("application", 10)]), ("src", [("source_ip", FLOW_IPS), ("application", 10)]),
-                                 ("encap", [("tunnel_encap", 5), ("application", 20)])):
+                                 ("encap", [("tunnel_encap", 5), ("application", 20)]),
+                                 # source IP x destination IP x application (→ subnet A to subnet B per application)
+                                 ("pair", [("source_ip", PAIR_SRC), ("dest_ip", PAIR_DST), ("application", PAIR_APPS)])):
                 flows[f"{h}:{kind}"] = "/dataservice/statistics/dpi/aggregation?query=" + _q(_json.dumps({
                     "query": {**_last(), "rules": _last()["rules"] + [_in("host_name", [h])]},
                     "aggregation": {"field": [{"property": f, "sequence": i + 1, "size": sz} for i, (f, sz) in enumerate(fields)],

@@ -188,11 +188,11 @@ class Collector:
     def get_bulk(self, key: str, state_type: str, page: int = 1000) -> EndpointResult:
         """Bulk state API: one data type for ALL devices, paged by startId/moreEntries."""
         t0, rows, start = time.monotonic(), [], None
-        for _ in range(1000):  # safety cap: 1M rows
+        for n in range(1, 1001):  # safety cap: 1M rows
             q = f"?count={page}" + (f"&startId={start}" if start else "")
             r = self.get(key, f"/dataservice/data/device/state/{state_type}{q}")
             if not r.ok or not isinstance(r.data, dict) or "data" not in r.data:
-                return EndpointResult(key, f"bulk:{state_type}", False, r.status, time.monotonic() - t0, error=r.error)
+                return EndpointResult(key, f"bulk:{state_type}", False, r.status, time.monotonic() - t0, error=f"page {n}: {r.error or r.status}")
             rows += r.data["data"]
             pi = r.data.get("pageInfo") or {}
             nxt = pi.get("endId")
@@ -348,6 +348,13 @@ def collect_all(c: "Collector", max_edges: int = 100, progress=None, log=None, e
     res.append(c.collect_paths("feature_parcels", parcels, progress))
     plan({"light": len(E.DR_PATHS)})
     res.append(c.collect_paths("dr_info", E.DR_PATHS, progress))
+    defs = E.policy_definition_jobs(res)
+    plan({"light": len(defs)})
+    r = c.collect_paths("policy_definition_objects", defs, progress)
+    r.path = E.POLICY_DEFINITION_PATH  # the path template: an importer (CSC) matches on it
+    res.append(r)
+    say("Reading every router's WAN interfaces (bulk)…")
+    res += [c.get_bulk(k, t) for k, t in E.BULK_ALL.items()]  # a few paged reads for the whole fabric
     say("Waiting for the remaining running configurations…")
     res += pending()
     jobs = E.series_jobs(res)

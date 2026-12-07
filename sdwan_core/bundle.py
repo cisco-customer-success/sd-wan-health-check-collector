@@ -19,7 +19,8 @@ from pathlib import Path
 from .redact import redact
 
 FORMAT = "sdwan-assessor-collection"
-SCHEMA = 3  # 2: adds device_template_objects; 3: adds licence lists (msla) + config-group devices/profiles/features
+SCHEMA = 4  # 2: adds device_template_objects; 3: adds licence lists (msla) + config-group devices/profiles/features;
+# 4 (1.9.0): adds the data sets CSC reads (alarms_critical_24h ... custom_apps, policy_definition_objects, wan_interfaces_all)
 MAX_FILE = 512 * 1024 * 1024          # per file, uncompressed
 MAX_TOTAL = 2 * 1024 * 1024 * 1024    # whole bundle, uncompressed
 _SAFE_NAME = re.compile(r"^(manifest\.json|README\.txt|raw/[A-Za-z0-9_.-]+\.json)$")

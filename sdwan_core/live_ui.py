@@ -47,6 +47,21 @@ FIXED_START, FIXED_END = 4.0, 3.0
 # Collector / tool release history, newest first. Bump collector_app/VERSION to CHANGELOG[0][0] whenever
 # a collection data set is added (tests enforce that endpoints.collection_count() and the version stay in step).
 CHANGELOG: list[tuple[str, str, int, list[str]]] = [  # (version, date, endpoint count, what's new)
+    ("1.10.0", "2026-12-07", 127, [
+        "Application flows between sites per subnet: one extra read per router (source IP x destination IP x application, "
+        "7-day totals, top 50 x 10 x 5), so the report can show which applications run from a subnet in one branch to a "
+        "subnet in another.",
+    ]),
+    ("1.9.0", "2026-12-01", 127, [
+        "16 more data sets, so the collection zip can also fill a deployment in Cisco Customer Success Center (CSC): "
+        "critical alarms of the last 24 hours, every edge's certificate and configuration mode, Cloud OnRamp for SaaS, "
+        "ISE settings (passwords and keys removed), alarm notification rules, partner integrations, interconnect and cloud gateways, "
+        "Network-Wide Path Insight tasks, certificate signing, Microsoft 365 and cloud telemetry settings, policy lists, "
+        "custom applications, the definitions the active centralised policy is built from, and every router's WAN "
+        "interfaces in one bulk read (routers that are down included).",
+        "The health check report does not use these new data sets yet.",
+        "BFD session counts in the device list and device counters are kept (they were hidden as if they were secrets).",
+    ]),
     ("1.8.0", "2026-11-26", 111, [
         "Collected-data viewer: after the collection, click View collected data to see every data set (collected or not, "
         "its file in the zip, the API it came from, records and size) and read each JSON file (tree or text, line search, "
@@ -119,6 +134,9 @@ PATH.update({e[0]: e[2].split("|")[0] for e in endpoints.PER_DEVICE})
 BULK_KEY = {st: k for k, (sts, _) in endpoints.BULK.items() for st in sts}
 for _k, _p in endpoints.PER_TEMPLATE:
     CAT[_k], PATH[_k] = "design", _p
+for _k, _t in endpoints.BULK_ALL.items():
+    CAT[_k], PATH[_k], BULK_KEY[_t] = "design", f"/dataservice/data/device/state/{_t}", _k
+CAT["policy_definition_objects"], PATH["policy_definition_objects"] = "policy", endpoints.POLICY_DEFINITION_PATH
 CATEGORIES = sorted(set(CAT.values()))
 
 

@@ -13,10 +13,18 @@ _SECRET_KEY = re.compile(r"(?i)(token|session|csrf|password|passwd|secret|passph
                          r"authentication-key|encryption-key|apikey|api-key|api_key|key-hash|community|(^|[-_])key$)")
 # camelCase secret names used by configuration-group features (ikePreSharedKey, authKey, privKey ...).
 _SECRET_CAMEL = re.compile(r"(?i)(sharedkey|preshared|authkey|privkey|privatekey|authenticationkey|encryptkey|cryptokey|"
-                           r"md5key|md5value|ikekey|keystring|wpakey|wepkey|serverkey|tacacskey|radiuskey|^psk|pskvalue)")
+                           r"md5key|md5value|ikekey|keystring|wpakey|wepkey|serverkey|tacacskey|radiuskey|^psk|pskvalue|"
+                           # 1.9.0 data sets: cloud accounts (cloud gateways), webhook addresses (notification rules)
+                           r"accountkey|accesskey|subscriptionkey|serviceaccount|clientkey|webhook)")
+# A private key in PEM text, under any field name (certificate settings), also inside longer text.
+_PEM_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S)
+# A field that holds an address: its query part can carry a token (…?token=…): kept up to the "?".
+_URL_KEY = re.compile(r"(?i)url$|uri$")
 # Names that contain a secret word but describe a setting, not a secret (sendCommunity, controlSessionPps, authKeyType).
 _NOT_SECRET = re.compile(r"(?:(?<=[a-z0-9])(?:Pps|Format|Type|Timer|Timeout|Interval|Count|Lifetime)"
-                         r"|(?:^|[-_])(?:pps|format|type|timer|timeout|interval|count|lifetime))$")  # whole word only ("Account" stays secret)
+                         r"|(?:^|[-_])(?:pps|format|type|timer|timeout|interval|count|lifetime)"
+                         # session counts, not session tokens: bfdSessions, bfdSessionsUp/Down (/device, /device/counters)
+                         r"|(?i:sessions(?:up|down|total)?))$")  # whole word only ("Account" stays secret)
 
 
 def _secret_val(v) -> bool:
@@ -84,6 +92,8 @@ def redact(obj):
                 out[k] = redact(_blank_vip(v))  # feature-template style {"vipValue": ...}
             elif k == "templateDefinition" and isinstance(v, str):
                 out[k] = _template_definition(v)
+            elif _URL_KEY.search(k) and isinstance(v, str) and "?" in v:
+                out[k] = redact(v.split("?", 1)[0]) + "?[redacted]"
             else:
                 out[k] = redact(v)
         return out
@@ -91,6 +101,8 @@ def redact(obj):
         return [redact(v) for v in obj]
     if isinstance(obj, str) and _SECRET_VAL.match(obj):
         return "[redacted]"
+    if isinstance(obj, str) and "PRIVATE KEY-----" in obj:
+        obj = _PEM_KEY.sub("[redacted]", obj)
     if isinstance(obj, str) and ("\n" in obj or "<" in obj or "$" in obj):
         return redact_config(obj)
     return obj
