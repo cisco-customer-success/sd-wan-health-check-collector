@@ -48,8 +48,8 @@ FIXED_START, FIXED_END = 4.0, 3.0
 # a collection data set is added (tests enforce that endpoints.collection_count() and the version stay in step).
 CHANGELOG: list[tuple[str, str, int, list[str]]] = [  # (version, date, endpoint count, what's new)
     ("1.11.0", "2026-12-15", 129, [
-        "Multitenant Managers: a provider login can collect each tenant separately (one bundle per tenant, plus "
-        "an optional provider bundle). Opening a tenant's view is the one extra call allowed besides login; it "
+        "Multitenant Managers: a provider login can collect the provider view and each tenant separately, each in "
+        "its own view. Opening a tenant's view is the one extra call allowed besides login; it "
         "changes no configuration. Collector: --list-tenants and --tenants; both web pages show a tenant picker "
         "after a provider login. Output: one zip with every view (default; the tool imports it as one assessment "
         "per view) or one zip per tenant (--zip per-tenant / web option). Reports say which view they cover; "
