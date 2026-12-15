@@ -55,6 +55,8 @@ CHANGELOG: list[tuple[str, str, int, list[str]]] = [  # (version, date, endpoint
         "per view) or one zip per tenant (--zip per-tenant / web option). Reports say which view they cover; "
         "provider-only items are 'NA' in tenant reports.",
         "Two new data sets: the tenant list and tenant status (provider view).",
+        "Tenant's own login: if the tenant's address has no DNS record, enter the Manager IP plus 'Tenant address' "
+        "(--tenant-address).",
     ]),
     ("1.10.0", "2026-12-07", 127, [
         "Application flows between sites per subnet: one extra read per router (source IP x destination IP x application, "
