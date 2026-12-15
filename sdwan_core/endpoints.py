@@ -9,6 +9,8 @@ ENDPOINTS: list[tuple[str, str, str]] = [
     ("about", "inventory", "/dataservice/client/about"),
     ("server_info", "inventory", "/dataservice/client/server"),
     ("tenancy_mode", "inventory", "/dataservice/clusterManagement/tenancy/mode"),
+    ("tenants", "inventory", "/dataservice/tenant"),              # multitenant provider view; error elsewhere
+    ("tenant_status", "inventory", "/dataservice/tenantstatus"),
     ("devices", "inventory", "/dataservice/device"),
     ("controllers", "inventory", "/dataservice/system/device/controllers"),
     ("vedges", "inventory", "/dataservice/system/device/vedges"),

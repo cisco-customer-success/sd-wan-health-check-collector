@@ -1,8 +1,10 @@
 """Read-only SD-WAN Manager collector.
 
 Safety rules enforced in code:
-- Only GET requests to /dataservice are allowed. The single exception is the
-  login form POST to /j_security_check (required by Manager to authenticate).
+- Only GET requests to /dataservice are allowed. The two exceptions are the
+  login form POST to /j_security_check (required by Manager to authenticate) and,
+  on a multitenant Manager, POST /dataservice/tenant/<id>/vsessionid (opens a
+  read view of one tenant; changes no configuration) – see open_tenant_view().
 - Credentials live only in memory for the session; never logged or saved.
 - Requests are rate-limited so we don't load the customer's controllers.
 """
@@ -13,15 +15,21 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import requests
 import urllib3
+
+from .bundle import slug
 
 log = logging.getLogger(__name__)
 _SAFE_ID = re.compile(r"[A-Za-z0-9_.:-]+")
 # Data the Manager serves one request at a time (live running configs, ~3.5 s each): own lane, this many in flight.
 # Measured on a 26.x Manager: 20 configs took ~70 s with 1, 5 or 20 parallel requests; 20 at once caused timeouts.
 SLOW_LANE = {"running_config": 2}
+_TENANT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+_HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")  # tenant IDs are UUIDs; nothing that could change the URL path
+TENANT_SWITCH = "/dataservice/tenant/{}/vsessionid"  # the only non-GET API call besides login
 
 
 class ReadOnlyViolation(RuntimeError):
@@ -53,12 +61,17 @@ class Collector:
     max_retries: int = 3       # on HTTP 429/503 (Manager busy) with exponential back-off
     timeout: tuple[int, int] = (10, 90)
     session: requests.Session = field(default_factory=requests.Session, repr=False)
+    tenant_address: str = ""   # multitenant tenant login without DNS: connect to the Manager IP, present this name
     _token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
         if not self.base_url.startswith("https://"):
             raise ValueError("Manager URL must start with https://")
+        self.tenant_address = (self.tenant_address or "").strip().lower()
+        if self.tenant_address and not _HOSTNAME.fullmatch(self.tenant_address):
+            raise ValueError("Tenant address must be a plain name such as tenant1.example.com (no https://, port or path).")
+        self._apply_tenant_address()
         self.session.verify = self.verify_tls
         from requests.adapters import HTTPAdapter
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=max(self.workers, 10))
@@ -66,8 +79,15 @@ class Collector:
         if not self.verify_tls:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+    def _apply_tenant_address(self) -> None:
+        """The Manager tells tenants apart by the requested host name: send the tenant's name, keep the IP connection."""
+        if self.tenant_address:
+            port = urlsplit(self.base_url).port
+            self.session.headers["Host"] = self.tenant_address + (f":{port}" if port and port != 443 else "")
+
     # --- auth -----------------------------------------------------------
     def login(self) -> None:
+        self._apply_tenant_address()
         for attempt in range(self.max_retries + 1):
             r = self.session.post(
                 f"{self.base_url}/j_security_check",
@@ -82,7 +102,9 @@ class Collector:
         # Successful login returns 200 with empty body; failure returns HTML.
         if r.status_code != 200 or "<html" in r.text.lower():
             msg = ("Manager is busy or unavailable (HTTP 503) – try again in a few minutes."
-                   if r.status_code in (429, 503) else "Check URL and credentials.")
+                   if r.status_code in (429, 503) else "Check URL and credentials. On a multitenant Manager, tenant "
+                   "users must use their tenant's own address (for example tenant1.example.com): if it has no DNS record, "
+                   "enter the Manager's IP and fill in 'Tenant address' (--tenant-address).")
             raise LoginError(f"Login failed (HTTP {r.status_code}). {msg}")
         t = self.session.get(f"{self.base_url}/dataservice/client/token", timeout=self.timeout,
                              verify=self.verify_tls)
@@ -97,6 +119,60 @@ class Collector:
                              verify=self.verify_tls)
         except requests.RequestException:
             pass
+
+    # --- multitenancy ----------------------------------------------------
+    def tenancy(self) -> dict:
+        """{'multi', 'provider', 'tenant_id'} for the logged-in user (False/"" if the Manager doesn't say)."""
+        r = self.request("GET", "/dataservice/client/server")
+        try:
+            d = r.json().get("data", {}) if r.status_code == 200 else {}
+        except ValueError:
+            d = {}
+        multi, provider = d.get("tenancyMode") == "MultiTenant", "provider" in (d.get("userMode"), d.get("viewMode"))
+        tid = str(d.get("tenantId") or "")
+        own = multi and not provider
+        # tenant_id: only for a tenant's own login (its data must not list other tenants); "" if unknown -> fail safe
+        out = {"multi": multi, "provider": provider, "tenant_id": tid if own and _TENANT_ID.fullmatch(tid) else ""}
+        if own:  # tenant users log in via <tenant>.<providerDomain> and can't read the tenant list: name from the address
+            host = self.tenant_address or urlsplit(self.base_url).hostname or ""
+            dom = str(d.get("providerDomain") or "").lower().strip(".")
+            if dom and host.lower().endswith("." + dom):
+                out["tenant_hint"] = host[: -len(dom) - 1]
+        return out
+
+    def list_tenants(self) -> list[dict]:
+        """Tenants a provider can see: [{'id','name','org'}]. Empty for single-tenant Managers or tenant users."""
+        r = self.request("GET", "/dataservice/tenant")
+        try:
+            rows = r.json().get("data", []) if r.status_code == 200 else []
+        except ValueError:
+            rows = []
+        out = []
+        for t in rows:
+            tid = str(t.get("tenantId") or t.get("tenant-id") or "")
+            if _TENANT_ID.fullmatch(tid):
+                out.append({"id": tid, "name": str(t.get("name") or t.get("orgName") or tid),
+                            "org": str(t.get("orgName") or "")})
+        return out
+
+    def open_tenant_view(self, tenant_id: str) -> None:
+        """Switch into one tenant's view (provider login). The one allowed non-GET call; it changes no configuration.
+        Every later read carries the VSessionId header until close_tenant_view()."""
+        if not _TENANT_ID.fullmatch(tenant_id or ""):
+            raise ReadOnlyViolation(f"Blocked tenant switch: unexpected tenant ID {tenant_id!r}")
+        self.close_tenant_view()
+        r = self.session.post(f"{self.base_url}{TENANT_SWITCH.format(tenant_id)}", timeout=self.timeout,
+                              allow_redirects=False, verify=self.verify_tls)
+        try:
+            vs = r.json().get("VSessionId") if r.status_code == 200 else None
+        except ValueError:
+            vs = None
+        if not vs:
+            raise TenantError(f"Could not open the tenant's view (HTTP {r.status_code}). Is this a provider login?")
+        self.session.headers["VSessionId"] = vs  # a session secret: never logged or saved
+
+    def close_tenant_view(self) -> None:
+        self.session.headers.pop("VSessionId", None)
 
     # --- read-only request ---------------------------------------------
     def request(self, method: str, path: str, **kw: Any) -> requests.Response:
@@ -364,3 +440,102 @@ def collect_all(c: "Collector", max_edges: int = 100, progress=None, log=None, e
         f"{cnt.get('tunnel_series', 0)} routers' tunnels, {cnt.get('site_pair_series', 0)} site pairs, {cnt.get('app_series', 0)} application sets)…")
     res += [c.collect_paths(k, p, progress) for k, p in jobs]
     return res
+
+
+def collect_tenants(c: "Collector", scopes: list, save, max_edges: int = 100, progress=None, log=None, expect=None,
+                    own_tenant: str | None = None) -> list:
+    """Multitenant collection, one scope at a time (never in parallel, so tenants' data can't mix).
+
+    scopes: tenant dicts from list_tenants(); None = the login's own view (provider-level on a provider login).
+    own_tenant: a tenant's own login -> the tenancy() dict's tenant_id ("" = unknown, drops every tenant row).
+    save(scope, results) runs after each scope, so earlier bundles survive a later failure. Returns save()'s results.
+    """
+    say, out = log or (lambda m: None), []
+    for t in scopes:
+        say(f"Tenant {t['name']}: switching to its view…" if t else "Provider view (shared controllers)…")
+        try:
+            if t:
+                c.open_tenant_view(t["id"])
+            res = collect_all(c, max_edges, progress, log, expect)
+        finally:
+            c.close_tenant_view()
+        if t or own_tenant is not None:
+            own_tenant_only(res, t["id"] if t else own_tenant)
+        out.append(save(t, res))
+    return out
+
+
+# The Manager answers these with EVERY tenant even inside one tenant's view (seen on 20.18): keep only that tenant,
+# so a tenant's bundle never names or describes another tenant.
+OWN_TENANT_ONLY = ("tenants", "tenant_status")
+
+
+def own_tenant_only(results: list, tenant_id: str) -> None:
+    for r in results:
+        if r.key in OWN_TENANT_ONLY and r.ok and isinstance(r.data, dict):
+            rows = r.data.get("data") or []
+            r.data["data"] = [x for x in rows if isinstance(x, dict)
+                              and str(x.get("tenantId") or x.get("tenant-id") or "") == tenant_id]
+            if rows and not r.data["data"]:  # fails safe; say why the list is empty (field renamed in a new release?)
+                log.warning("%s: no row matched this tenant's ID; all %d rows dropped", r.key, len(rows))
+
+
+def tenant_name(results: list, tenant_id: str) -> str:
+    """A tenant's name from its own (already filtered) 'tenants' data set; '' if not there."""
+    for r in results:
+        if r.key == "tenants" and r.ok and isinstance(r.data, dict):
+            for x in r.data.get("data") or []:
+                if isinstance(x, dict) and str(x.get("tenantId") or x.get("tenant-id") or "") == tenant_id and tenant_id:
+                    return str(x.get("name") or x.get("orgName") or "")
+    return ""
+
+
+def scope_label(customer: str, mt: dict, t: dict | None, used: set[str], results: list = ()) -> tuple[str, dict | None]:
+    """Customer label (= bundle file / run folder name) and manifest tenant tag for one collected scope.
+
+    mt: Collector.tenancy(); t: tenant dict or None (the login's own view); used: labels already taken this run
+    (two tenant names that become the same file name get part of the tenant ID added). Shared by the tool and
+    the standalone collector so both name things the same way.
+    """
+    if not mt["multi"]:
+        return customer, None
+    if t:
+        label, tag = f"{customer}-{t['name']}", {"scope": "tenant", **t}
+    elif mt["provider"]:
+        label, tag = f"{customer}-provider", {"scope": "provider"}
+    else:  # a tenant's own login: the customer name already is the tenant
+        tid = mt.get("tenant_id", "")
+        name = tenant_name(results, tid) or mt.get("tenant_hint", "")
+        label, tag = customer, {"scope": "tenant", "id": tid, **({"name": name} if name else {})}
+    if slug(label) in used and t:
+        label = f"{label}-{t['id'][:8]}"
+    used.add(slug(label))
+    return label, tag
+
+
+class TenantError(ValueError):
+    """Plain-language problem with the tenant choice (unknown name, not a provider login, …)."""
+
+
+class TenantChoiceNeeded(TenantError):
+    """Provider login on a multitenant Manager with tenants, but no tenants chosen."""
+
+
+def pick_tenants(available: list[dict], spec: str) -> list:
+    """Turn 'all' or 'provider,Name,<id>,…' into collect_tenants() scopes (None = provider view). Raises TenantError."""
+    if spec.strip().lower() == "all":
+        return [None, *available]
+    out = []
+    for want in (w.strip() for w in spec.split(",") if w.strip()):
+        if want.lower() == "provider":
+            hit = None
+        else:
+            hit = next((t for t in available if want == t["id"] or want.lower() == t["name"].lower()), "")
+            if hit == "":
+                names = ", ".join(t["name"] for t in available) or "none"
+                raise TenantError(f"Unknown tenant {want!r}. Tenants on this Manager: {names}.")
+        if hit not in out:
+            out.append(hit)
+    if not out:
+        raise TenantError("No tenants chosen.")
+    return out

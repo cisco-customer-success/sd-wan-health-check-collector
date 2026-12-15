@@ -4,6 +4,7 @@ Collects **read-only** data from a Cisco Catalyst SD-WAN Manager (vManage) and w
 for the Cisco SD-WAN assessment (`sdwan-assessor`). Run it at the customer site, then send the zip to your Cisco team.
 
 - **Read-only:** only GET requests are sent. Nothing on the Manager is changed. A read-only Manager account is enough.
+  On a multitenant Manager, opening a tenant's view is the one extra call (it changes no configuration).
 - **No secrets kept:** the password is used once to log in and is never stored. Passwords, keys, SNMP communities,
   hashes and session tokens are replaced with `[redacted]` before anything is written.
 - **Reviewable:** the zip contains `README.txt`, `manifest.json` and `raw/*.json` (plain JSON) so the customer can check what is shared – easiest with the built-in viewer (`viewer.html`).
@@ -68,10 +69,37 @@ on the same machine. Over SSH, forward the port with `ssh -L 5050:127.0.0.1:5050
 | `--verify-tls` | Check the TLS certificate (by default the check is skipped) |
 | `--max-edges N` | Edges sampled for per-device data (default 100) |
 | `--workers N` | Parallel API calls (default 20; use 5–10 for a busy Manager) |
+| `--list-tenants` | Multitenant Manager: show its tenants and stop |
+| `--tenants LIST` | Multitenant Manager, provider login: `all`, or names/IDs separated by commas; `provider` = the shared Manager, Validators and Controllers |
+| `--tenant-address NAME` | Tenant's own login when its name has no DNS record: `--url` = Manager IP, NAME = e.g. `tenant1.example.com` |
+| `--zip one\|per-tenant` | Several tenants: one zip with every view (default) or one zip per tenant |
 
 For scripted runs, set the password in the environment so it isn't typed or kept in shell history:
 - Linux: `read -s SDWAN_PW && export SDWAN_PW`
 - Windows: `set /p SDWAN_PW=Password: `
+
+## Multitenant Managers (service providers)
+If the Manager hosts several tenants and you log in with the **provider** account:
+- **Web page:** after login you get a checklist – **Everything**, **Provider view** (the shared Manager, Validators
+  and Controllers) and each tenant – plus the **Output** choice below. Nothing is collected until you choose; after
+  10 minutes without a choice the collector logs out.
+- **Command line:** first `--list-tenants`, then for example `--tenants all` or `--tenants "provider,Tenant A"`.
+  Without `--tenants` the collector stops and lists the tenants, so no tenant is collected by accident.
+- Each view is collected separately, in that tenant's own view. A tenant's data never includes another tenant's.
+
+**Output**
+| Choice | You get | Use it when |
+|---|---|---|
+| **One zip** (default) | one file with a folder per view | sending everything to Cisco – the assessment tool creates one report per view |
+| **One zip per tenant** | one file per view | a file may be shared with that tenant – each file holds only its own view |
+
+Never give the "one zip" file to a single tenant: it contains every chosen tenant. The viewer shows a **view**
+selector for it.
+
+**Tenant's own account:** you get that tenant only, as on a normal Manager. The Manager recognises the tenant by
+its own address (for example `tenant1.example.com`), not by its IP. If that name resolves on your network, enter
+it as the Manager name. **If it has no DNS record**, enter the Manager's IP as usual and the tenant's name under
+**Tenant address** (web page: "Multitenant: tenant login without DNS"; command line: `--tenant-address`).
 
 ## Web-page options
 `python webapp.py [--port 5050] [--host 127.0.0.1] [--no-browser]`. By default the page listens on this

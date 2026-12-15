@@ -51,7 +51,8 @@ pre.txt{margin:0;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12p
    <code>[redacted]</code> by the collector before the zip was written.</p></div>
  <div id="msg"></div>
  <div id="main" hidden>
-  <div class="card"><div class="kv" id="sum"></div>
+  <div class="card"><label id="viewsbox" hidden style="display:block;margin-bottom:12px">Multitenant collection · view:
+  <select id="views"></select></label><div class="kv" id="sum"></div>
    <p class="note" id="sumnote"></p></div>
   <div class="split">
    <div class="card"><div class="bar"><input type="search" id="q" placeholder="Search data sets, files or API paths…">
@@ -102,22 +103,41 @@ async function entryJSON(name){ if(!CACHE.has(name)) CACHE.set(name,JSON.parse(a
 
 /* ---------- load ---------- */
 function showErr(m){ $("msg").innerHTML=""; const d=el("div","err",m); $("msg").append(d); }
+let TOP=null, LABEL="";
 async function load(buf, label){
   $("msg").innerHTML=""; CACHE.clear(); SEL=null;
-  try{ BUF=buf; ZIP=readZip(buf);
+  try{ BUF=buf; ZIP=readZip(buf); LABEL=label;
     if(!ZIP.has("manifest.json")) throw new Error("manifest.json is missing – this does not look like a collection zip.");
-    const m=await entryJSON("manifest.json");
-    ROWS=[]; const seen=new Set();
-    for(const ep of (m.endpoints||[])){
-      const file=`raw/${slug(ep.key)}.json`, z=ZIP.get(file); seen.add(file);
-      ROWS.push({key:ep.key, name:human(ep.key), path:ep.path||"", ok:!!ep.ok, status:ep.status, error:ep.error||"", seconds:ep.seconds,
-                 file:z?file:"", size:z?z.usize:null, recs:null}); }
-    for(const [name,z] of ZIP){ if(seen.has(name)||name.endsWith("/")) continue;
-      ROWS.push({key:name, name:name==="manifest.json"?"Manifest (what was collected, by whom, when)":name==="README.txt"?"Read me":human(name.replace(/^raw\//,"").replace(/\.json$/,"")),
-                 path:"", ok:true, file:name, size:z.usize, recs:null, meta:true}); }
-    summary(m, label); $("pick").hidden=true; $("openbtn").style.display=""; $("main").hidden=false;
-    filters(); render(); viewer(null); countRecords();
+    TOP=await entryJSON("manifest.json");
+    // multitenant zip: one folder per view (provider / each tenant) – pick which one to show
+    const multi=TOP.tenancy==="multi"&&Array.isArray(TOP.scopes)&&TOP.scopes.length>0, sel=$("views");
+    sel.replaceChildren(...(multi?TOP.scopes:[]).map((sc,i)=>{ const t=sc.tenant||{};
+      const o=el("option",null,t.scope==="provider"?"Provider view":"Tenant "+(t.name||sc.dir)); o.value=String(i); return o; }));
+    $("viewsbox").hidden=!multi; sel.onchange=()=>showView(+sel.value);
+    await showView(multi?0:-1);
+    $("pick").hidden=true; $("openbtn").style.display=""; $("main").hidden=false;
   }catch(e){ showErr("Could not open the zip: "+e.message); }
+}
+function rowName(short, top){
+  if(short==="manifest.json") return top?"Manifest of the whole zip (list of views)":"Manifest (what was collected, by whom, when)";
+  if(short==="README.txt") return "Read me";
+  return human(short.replace(/^raw\//,"").replace(/\.json$/,""));
+}
+async function showView(i){
+  SEL=null; const pre=i<0?"":`${TOP.scopes[i].dir}/`;
+  const m=i<0?TOP:await entryJSON(pre+"manifest.json");
+  ROWS=[]; const seen=new Set();
+  for(const ep of (m.endpoints||[])){
+    const file=`${pre}raw/${slug(ep.key)}.json`, z=ZIP.get(file); seen.add(file);
+    ROWS.push({key:ep.key, name:human(ep.key), path:ep.path||"", ok:!!ep.ok, status:ep.status, error:ep.error||"", seconds:ep.seconds,
+               file:z?file:"", size:z?z.usize:null, recs:null}); }
+  for(const [name,z] of ZIP){ if(seen.has(name)||name.endsWith("/")) continue;
+    if(pre&&name.includes("/")&&!name.startsWith(pre)) continue;  // another view's files
+    const short=name.slice(name.startsWith(pre)?pre.length:0);
+    const top=pre&&!name.startsWith(pre);  // the whole zip's own files (list of views, read me)
+    ROWS.push({key:name, name:rowName(short, top),
+               path:"", ok:true, file:name, size:z.usize, recs:null, meta:true}); }
+  summary(m, LABEL); filters(); render(); viewer(null); countRecords();
 }
 function summary(m,label){
   const ok=(m.endpoints||[]).filter(e=>e.ok).length, all=(m.endpoints||[]).length;
@@ -251,7 +271,7 @@ const dz=$("drop");
 ["dragenter","dragover"].forEach(t=>dz.addEventListener(t,e=>{e.preventDefault(); dz.classList.add("over");}));
 ["dragleave","drop"].forEach(t=>dz.addEventListener(t,e=>{e.preventDefault(); dz.classList.remove("over");}));
 dz.addEventListener("drop",e=>fromFile(e.dataTransfer.files[0]));
-(async()=>{ const m=/^#zip=(\/download\/[A-Za-z0-9-]+|\/[A-Za-z0-9_.-]+\.zip)$/.exec(location.hash);  // same-origin only
+(async()=>{ const m=/^#zip=(\/download\/[A-Za-z0-9-]+(?:\/\d{1,3})?|\/[A-Za-z0-9_.-]+\.zip)$/.exec(location.hash);  // same-origin only
   if(!m||location.protocol==="file:") return;
   $("msg").replaceChildren(el("div","card muted","Opening the collection zip…"));
   try{ const r=await fetch(m[1]); if(!r.ok) throw new Error("the collector app no longer has this file (HTTP "+r.status+") – choose it below instead.");

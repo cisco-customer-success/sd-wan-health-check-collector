@@ -47,6 +47,15 @@ FIXED_START, FIXED_END = 4.0, 3.0
 # Collector / tool release history, newest first. Bump collector_app/VERSION to CHANGELOG[0][0] whenever
 # a collection data set is added (tests enforce that endpoints.collection_count() and the version stay in step).
 CHANGELOG: list[tuple[str, str, int, list[str]]] = [  # (version, date, endpoint count, what's new)
+    ("1.11.0", "2026-12-15", 129, [
+        "Multitenant Managers: a provider login can collect each tenant separately (one bundle per tenant, plus "
+        "an optional provider bundle). Opening a tenant's view is the one extra call allowed besides login; it "
+        "changes no configuration. Collector: --list-tenants and --tenants; both web pages show a tenant picker "
+        "after a provider login. Output: one zip with every view (default; the tool imports it as one assessment "
+        "per view) or one zip per tenant (--zip per-tenant / web option). Reports say which view they cover; "
+        "provider-only items are 'NA' in tenant reports.",
+        "Two new data sets: the tenant list and tenant status (provider view).",
+    ]),
     ("1.10.0", "2026-12-07", 127, [
         "Application flows between sites per subnet: one extra read per router (source IP x destination IP x application, "
         "7-day totals, top 50 x 10 x 5), so the report can show which applications run from a subnet in one branch to a "
@@ -238,6 +247,70 @@ def finish(j: dict, state: str, error: str = "", **extra) -> None:
             j["pct"], j["phase"] = 100, len(j["phases"])
 
 
+# ---- multitenant: pause after login and let the user pick tenants ------------------------------
+CHOICE_TIMEOUT = 600  # seconds a logged-in provider session waits for the tenant choice, then the job logs out
+NO_CHOICE = "No tenants chosen (cancelled, or no answer within 10 minutes). Logged out; nothing was collected."
+
+
+def ask_tenants(j: dict, tenants: list[dict], timeout: float = CHOICE_TIMEOUT) -> list | None:
+    """Worker side: show the tenant picker (state 'choose') and wait for choose().
+    Returns collect_tenants() scopes (None = provider view, dict = tenant) or None if cancelled / timed out."""
+    ev = threading.Event()
+    with LOCK:
+        j.update(tenants=tenants, choice=None, _ev=ev, state="choose")
+    ev.wait(timeout)
+    with LOCK:  # a choice that lands just as the wait times out still counts (choose() sets it under this lock)
+        j.pop("_ev", None)
+        j["state"] = "running"
+        return j.get("choice")
+
+
+def choose(j: dict, picks: list[str], split: bool = False) -> bool:
+    """Page side: picks from the form ('all', 'provider', tenant IDs; 'cancel' or nothing = cancel).
+    Only IDs from the job's own tenant list are accepted. False if the job isn't waiting for a choice.
+    split: collector page only – one zip per view instead of one zip with every view."""
+    with LOCK:
+        ev = j.get("_ev")
+        if j.get("state") != "choose" or ev is None:
+            return False
+        j["split"] = bool(split)
+        picks = [] if "cancel" in picks else picks
+        if "all" in picks:
+            scopes = [None, *j["tenants"]]
+        else:
+            scopes = ([None] if "provider" in picks else []) + [t for t in j["tenants"] if t["id"] in picks]
+        j["choice"] = scopes or None
+        j["state"] = "running"  # the page shows progress again right away
+    ev.set()
+    return True
+
+
+_ZIP_NOTE = (" <b>One zip</b> (below) puts every chosen view in one file – fine for Cisco, but never send it to a "
+             "single tenant; choose <b>One zip per tenant</b> if a file may go to a tenant.")
+_ZIP_CHOICE = """<h3>Output</h3>
+<label class=pick><input type=radio name=zip value=one checked> <b>One zip</b> <small>every view in one file – simplest to send; the tool splits it into one assessment per view</small></label>
+<label class=pick><input type=radio name=zip value=per-tenant> One zip per tenant <small>each file holds only one view – use this if a file may be shared with that tenant</small></label>"""
+
+
+def picker_html(j: dict, action: str, zip_choice: bool = False) -> str:
+    """The tenant checklist (plain HTML form, no JavaScript). zip_choice: also ask one zip / one zip per tenant."""
+    ts = j.get("tenants") or []
+    rows = "".join(
+        f"<label class=pick><input type=checkbox name=pick value='{html.escape(t['id'], quote=True)}'> {html.escape(t['name'])}"
+        + (f" <small>{html.escape(t['org'])}</small>" if t.get("org") and t["org"] != t["name"] else "") + "</label>"
+        for t in ts)
+    return f"""<div class=card><h2>Multitenant Manager · choose what to collect</h2>
+<p>You logged in as the provider. Each item you tick is collected separately, in its own view, and gets its
+own report.{_ZIP_NOTE if zip_choice else " Tenants' data is never mixed."}</p>
+<form method=post action="{html.escape(action, quote=True)}">
+<label class=pick><input type=checkbox name=pick value=all> <b>Everything</b> <small>provider view + all {len(ts)} tenant(s)</small></label>
+<label class=pick><input type=checkbox name=pick value=provider> Provider view <small>shared Manager, Validators and Controllers</small></label>
+{rows}{_ZIP_CHOICE if zip_choice else ""}
+<button type=submit>Collect selected</button> <button class='btn alt' type=submit name=pick value=cancel>Cancel</button>
+</form><div class=note>The login waits up to 10 minutes for your choice, then logs out. Opening a tenant's view is
+the one extra call besides login; it changes no configuration.</div></div>"""
+
+
 def status(j: dict) -> dict:
     """JSON-ready snapshot of a job for the live page."""
     with LOCK:
@@ -296,6 +369,7 @@ text-transform:uppercase;cursor:pointer;text-decoration:none;display:inline-bloc
 .feed .txt{flex:1;color:#dfe7ef;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.feed .path{color:var(--d);font-family:Menlo,Consolas,monospace;font-size:11px;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @keyframes in{from{opacity:0;transform:translateX(-8px)}}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+label.pick{text-transform:none;letter-spacing:0;font-size:14px;margin:10px 0;color:#dfe7ef}label.pick small{margin-left:6px}
 @media(max-width:760px){.hud,.cols{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.tiles{grid-template-columns:repeat(2,1fr)}.steps{flex-wrap:wrap}}"""
 
 
@@ -319,6 +393,9 @@ def connection_fields() -> str:
 <div><label>Password</label><input type=password name=password required autocomplete=off></div></div>
 <div class=row><div><label>Max edges for per-device data</label><input type=number name=max_edges value=100 min=1 max=5000></div>
 <div><label>Parallel API calls</label><input type=number name=workers value=20 min=1 max=50></div></div>
+<details style="margin-top:12px"><summary><small>Multitenant: tenant login without DNS (optional)</small></summary>
+<label>Tenant address</label><input type=text name=tenant_address placeholder="tenant1.example.com" autocomplete=off>
+<small>Multitenant Manager, tenant login only: the tenant's own name (for example tenant1.example.com). Use it when that name has no DNS record: enter the Manager IP above.</small></details>
 <label style="text-transform:none;letter-spacing:0"><input type=checkbox name=insecure checked> Skip TLS certificate check</label>"""
 
 

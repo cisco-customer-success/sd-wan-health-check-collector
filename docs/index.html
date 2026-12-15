@@ -50,7 +50,7 @@ footer{padding:40px 0;color:var(--d);font-size:13px;border-top:1px solid var(--l
 </style>
 </head>
 <body>
-<nav><div class="wrap"><b>SD-WAN <i>HEALTH CHECK</i> COLLECTOR <small class="navver" style="font-size:11px;font-weight:400;opacity:.65;letter-spacing:0;text-transform:none">v1.10.0</small></b><span class="sp"></span>
+<nav><div class="wrap"><b>SD-WAN <i>HEALTH CHECK</i> COLLECTOR <small class="navver" style="font-size:11px;font-weight:400;opacity:.65;letter-spacing:0;text-transform:none">v1.11.0</small></b><span class="sp"></span>
 <a class="hide" href="#how">How it works</a><a class="hide" href="#run">Run it</a><a class="hide" href="#safe">Safety</a><a href="#send">Send the zip</a><a href="#faq">FAQ</a></div></nav>
 
 <header class="hero wrap">
@@ -60,7 +60,7 @@ footer{padding:40px 0;color:var(--d);font-size:13px;border-top:1px solid var(--l
     data from your SD-WAN Manager, <b>never changes anything</b>, and saves one zip file for you to send back.</p>
   <a class="btn" id="dl" href="#">⬇&nbsp; Download the collector</a>
   <div class="meta">Windows · macOS · Linux &nbsp;·&nbsp; needs Python 3.9+ &nbsp;·&nbsp; <a id="rel" href="#">all versions</a></div>
-  <div class="meta ver" style="font-size:11px;opacity:.7;margin-top:4px">Version 1.10.0 · 2026-12-07</div>
+  <div class="meta ver" style="font-size:11px;opacity:.7;margin-top:4px">Version 1.11.0 · 2026-12-15</div>
   <div class="pills"><span class="pill"><i>●</i> Read-only (GET requests only)</span><span class="pill"><i>●</i> Password never stored</span>
   <span class="pill"><i>●</i> Secrets redacted before saving</span><span class="pill"><i>●</i> Runs only on your computer</span></div>
 </header>
@@ -124,6 +124,7 @@ cd sdwan-health-check-collector*
       <li>Read inventory, health, policy, templates, configs and statistics</li>
       <li>Replace passwords, keys, tokens and SNMP communities with <code>[redacted]</code> before saving</li>
       <li>Save everything into one zip that you can open and review</li>
+      <li>On a multitenant Manager: let you pick the provider view and tenants, then save one zip (or one per tenant)</li>
       <li>Limit its speed (parallel requests adjustable) so a busy Manager is not overloaded</li></ul></div>
     <div class="card"><b style="color:var(--m)">It doesn’t</b><ul class="ok no">
       <li>Change, push or delete any configuration</li>
@@ -151,6 +152,13 @@ cd sdwan-health-check-collector*
   <h2>Questions</h2>
   <details><summary>The page says “TLS certificate not trusted”.</summary><p>Keep <b>Skip TLS certificate check</b> ticked (the default).
     On the command line, leave out <code>--verify-tls</code>. To verify with your company’s certificate authority, use <code>--ca-bundle your-ca.pem</code>.</p></details>
+  <details><summary>We are a service provider with a multitenant Manager.</summary><p>Log in with the provider account. After login
+    the page lists <b>Everything</b>, <b>Provider view</b> and each tenant – tick what you need. Each view is read separately, in that
+    tenant’s own view. Under <b>Output</b>, choose <b>One zip</b> (every view in one file, for Cisco) or <b>One zip per tenant</b> (if a file may go to
+    that tenant – never give the one-zip file to a single tenant). Opening a tenant’s view is the one extra call besides login; it changes no
+    configuration. Command line: <code>--list-tenants</code>, then <code>--tenants all</code> and optionally <code>--zip per-tenant</code>.
+    <b>Tenant’s own account:</b> use the tenant’s own address (for example tenant1.example.com). If it has no DNS record, enter the
+    Manager’s IP and fill in <b>Tenant address</b> (command line: <code>--tenant-address</code>).</p></details>
   <details><summary>Our Manager uses a port other than 443.</summary><p>Enter it in the <b>Port</b> field (for example 8443), or add <code>--port 8443</code> on the command line.</p></details>
   <details><summary>“pip install failed” on first run.</summary><p>Your network probably needs a proxy. Set it first, then run again:
     Windows <code>set HTTPS_PROXY=http://proxy:8080</code> · macOS/Linux <code>export HTTPS_PROXY=http://proxy:8080</code>.</p></details>
