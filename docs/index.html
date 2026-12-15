@@ -41,7 +41,8 @@ ul.no li:before{content:"✕";color:var(--m)}
 .tabs button.on{background:var(--glass);color:var(--w);border-color:var(--c)}
 .tab{display:none;border-radius:0 12px 12px 12px}.tab.on{display:block}
 pre{background:rgba(0,8,18,.9);border:1px solid var(--line);border-radius:10px;padding:14px 16px;color:#8fe6ff;overflow:auto;font-size:13.5px;position:relative}
-.copy{position:absolute;top:8px;right:8px;background:rgba(2,200,255,.15);border:1px solid var(--line);color:var(--c);border-radius:6px;font-size:12px;padding:3px 9px;cursor:pointer}
+.copy{position:absolute;top:8px;right:8px;margin:0;background:rgba(2,200,255,.15);border:1px solid var(--line);color:var(--c);border-radius:6px;font:600 12px/1.5 -apple-system,'Segoe UI',Arial,sans-serif;padding:2px 10px;cursor:pointer}.copy:hover{background:rgba(2,200,255,.3)}
+.codebox{position:relative;margin:14px 0}.codebox>pre{margin:0;padding-top:38px}  /* Copy button sits in its own strip above the code, outside the scrolling box */
 ol li{margin:8px 0}
 .send{border-color:rgba(31,184,106,.5);box-shadow:0 0 40px rgba(31,184,106,.12)}.send h2{color:var(--g)}
 details{border-bottom:1px solid var(--line);padding:14px 0}summary{cursor:pointer;color:var(--w);font-size:16px}details p{margin:10px 0 0}
@@ -180,8 +181,9 @@ cd sdwan-health-check-collector*
   document.querySelectorAll(".tabs button").forEach(function(b){b.onclick=function(){
     document.querySelectorAll(".tabs button,.tab").forEach(function(x){x.classList.remove("on")});
     b.classList.add("on");document.getElementById(b.dataset.t).classList.add("on");}});
-  document.querySelectorAll("pre").forEach(function(p){var c=document.createElement("button");c.className="copy";c.textContent="Copy";
-    c.onclick=function(){navigator.clipboard.writeText(p.firstChild.textContent);c.textContent="Copied";setTimeout(function(){c.textContent="Copy"},1200)};p.appendChild(c)});
+  document.querySelectorAll("pre").forEach(function(p){var w=document.createElement("div"),c=document.createElement("button");
+    w.className="codebox";p.parentNode.insertBefore(w,p);w.appendChild(p);c.className="copy";c.type="button";c.textContent="Copy";
+    c.onclick=function(){navigator.clipboard.writeText(p.textContent);c.textContent="Copied";setTimeout(function(){c.textContent="Copy"},1200)};w.appendChild(c)});
 })();
 </script>
 </body>
